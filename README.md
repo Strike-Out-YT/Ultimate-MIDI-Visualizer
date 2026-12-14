@@ -32,3 +32,4 @@ If you want to modify or compile the Windows desktop app yourself:
 This project is licensed under the **Creative Commons Attribution-NonCommercial 4.0 International Public License** (see the `license` file for full legal terms).
 * **Credit Required:** If you modify, fork, or feature this software, please credit **Zacharie Ingram (Strike-Out-YT)**.
 * **Non-Commercial:** You may not use this software or its code for commercial purposes without explicit permission.
+  This does not include making money from videos or streams it is shown in, though I would greatly appreciate being credited.
