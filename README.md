@@ -29,7 +29,9 @@ If you want to modify or compile the Windows desktop app yourself:
 * Core application files include `App.xaml`, `MainWindow.xaml`, `VisualizerControl.cs`, and `SoundEngine.cs`.
 
 ## License & Attribution
-This project is licensed under the **Creative Commons Attribution-NonCommercial 4.0 International Public License** (see the `license` file for full legal terms).
-* **Credit Required:** If you modify, fork, or feature this software, please credit **Zacharie Ingram (Strike-Out-YT)**.
-* **Non-Commercial:** You may not use this software or its code for commercial purposes without explicit permission.
-  This does not include making money from videos or streams it is shown in, though I would greatly appreciate being credited.
+
+This project is licensed under a **Custom Non-Commercial License** (see the [LICENSE](LICENSE) file for full terms).
+
+- **Free to Use & Stream:** Free for personal use and **allowed in monetized videos and livestreams** (YouTube, Twitch, etc.). Crediting **Strike Out (Strike-Out-YT)** in your video/stream description is appreciated where practical, though not strictly required.
+- **No Re-uploads As-Is:** You may download and modify the source code for non-commercial projects, **but you may not redistribute the original installer, HTML files, or source code as-is.** Any shared fork or build must add meaningful new features or quality-of-life (QoL) improvements and include attribution.
+- **Commercial Use:** You may not sell this software or use its code in commercial products without explicit written permission.
