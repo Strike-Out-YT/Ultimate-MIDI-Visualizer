@@ -30,7 +30,7 @@ If you want to modify or compile the Windows desktop app yourself:
 
 ## License & Attribution
 
-This project is licensed under a **Custom Non-Commercial License** (see the [LICENSE](LICENSE) file for full terms).
+This project is licensed under a **Custom Non-Commercial License** (see the [LICENSE](license) file for full terms).
 
 - **Free to Use & Stream:** Free for personal use and **allowed in monetized videos and livestreams** (YouTube, Twitch, etc.). Crediting **Strike Out (Strike-Out-YT)** in your video/stream description is appreciated where practical, though not strictly required.
 - **No Re-uploads As-Is:** You may download and modify the source code for non-commercial projects, **but you may not redistribute the original installer, HTML files, or source code as-is.** Any shared fork or build must add meaningful new features or quality-of-life (QoL) improvements and include attribution.
