@@ -1,47 +1,72 @@
 Ultimate MIDI Visualizer Custom Non-Commercial License
 Copyright (c) 2026 Strike Out (Strike-Out-YT)
-
 Permission is hereby granted, free of charge, to any person obtaining a copy of
 this software, its HTML files, and associated source code files (the "Software"),
 to use, copy, and modify the Software strictly under the following conditions:
 
-1. Permitted Non-Commercial & Creator Use
-   - You may download, install, and run the Software for personal, educational,
-     or other non-commercial purposes.
-   - Content Creation Exception: You are explicitly permitted to use the
-     Software in monetized videos, livestreams, and social media broadcasts
-     (such as YouTube, Twitch, or TikTok) and earn revenue from those videos or
-     streams, provided you are not selling or distributing the Software itself.
+1. What You ARE Allowed to Do
+   - Personal & Educational Use: You may download, install, run, study, and
+   modify the Software for personal, educational, or other non-commercial
+   purposes.
 
-2. Source Code Access & Modifications
-   - You may download, study, and modify the source code for personal or
-     non-commercial projects.
+   - Content Creation (Monetized Videos & Streams): You may use the Software to
+   generate visuals for monetized or unmonetized videos, livestreams, and
+   social media broadcasts (such as YouTube, Twitch, or TikTok) and keep 100%
+   of your revenue from those broadcasts, provided you are not selling,
+   licensing, or distributing the Software itself.
 
-3. No Verbatim or Trivial Redistribution
-   - You may NOT redistribute, mirror, host, or re-upload the original binaries,
-     installers, standalone HTML files, or source code as-is.
-   - You may ONLY distribute a modified version of the Software (non-commercially)
-     if you have added meaningful new features or substantial quality-of-life
-     (QoL) improvements. Minor edits—such as changing colors, text, branding,
-     or formatting—do not qualify.
-   - Any redistributed modified version must clearly state that it is a modified
-     version and must not misrepresent itself as the official release.
+   - GitHub Forks: If this repository is hosted publicly on GitHub, you may
+   fork the repository strictly as permitted under GitHub's Terms of Service,
+   provided your fork retains this license and does not distribute standalone
+   builds or hosted web versions except as allowed in Section 2.
 
-4. Commercial Restrictions
-   - Except for the Content Creation Exception in Section 1, you may not sell,
-     license, rent, or use the Software or any portion of its code in any
-     commercial product, paid service, or commercial project without prior
-     written permission from the copyright holder.
+2. Redistribution & Modified Versions
+   - No Unmodified Re-Uploads: You may NOT mirror, host, re-upload, or
+   redistribute the original binaries, installers, standalone HTML files, or
+   unmodified source code on external websites, app stores, or file-sharing
+   platforms.
+	
+   - Modified Versions Only: You may distribute a modified version of the
+   Software (strictly non-commercially) ONLY if it adds genuine new
+   functional features or substantial technical improvements. Cosmetic
+   changes—such as altering colors, themes, text, branding, or layout—do not
+   qualify for redistribution.
+	
+   - Clear Labeling: Any distributed modified version must clearly state in
+   its title, description, and interface that it is an unofficial modified
+   version, and must not use the "Ultimate MIDI Visualizer" name or branding
+   in a way that implies endorsement by Strike Out (Strike-Out-YT).
 
-5. Attribution
-   - When sharing modified versions of the Software, you must retain this
-     copyright notice and license text, and credit Strike Out (Strike-Out-YT)
-     as the original author.
-   - When featuring the Software in videos or livestreams, credit to Strike Out
-     (Strike-Out-YT) is appreciated where practical, though not strictly
-     required.
+3. What You Are NOT Allowed to Do (Commercial Restrictions)
+   Except for the Content Creation allowance in Section 1, you may NOT sell,
+   rent, lease, sublicense, or include the Software (or any portion of its
+   code) in any paid product, SaaS, commercial service, or monetized app
+   without prior written permission from the copyright holder.
 
-6. Disclaimer of Warranty
+4. Attribution
+   Modified Code & Builds: When sharing permitted modified versions, you must
+   retain this full copyright notice and license text, and visibly credit
+   Strike Out (Strike-Out-YT) as the original creator.
+
+   Videos & Streams: Crediting Strike Out (Strike-Out-YT) in your video
+   description or stream overlay is appreciated, though not required.
+
+5. Contributions
+   If you submit code, bug fixes, or pull requests to the official
+   repository, you grant Strike Out (Strike-Out-YT) a perpetual, worldwide,
+   royalty-free, irrevocable license to use, modify, and relicense your
+   contributions under any terms (including commercial licenses).
+
+6. Termination & Governing Law
+
+   Automatic Termination: Any violation of the terms of this license
+   automatically terminates your rights under this license. Upon termination,
+   you must immediately stop using and distributing the Software.
+   
+   Governing Law: This license is governed by the laws of the State of
+   Oklahoma, United States, without regard to conflict of law principles.
+
+7. Disclaimer of Warranty & Limitation of Liability
    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
    FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
