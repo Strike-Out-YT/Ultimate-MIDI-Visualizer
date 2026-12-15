@@ -12,7 +12,11 @@ public enum VisualStyle
     Rgb,
     RgbParticles,
     Fire,
-    Lightning
+    Lightning,
+    Neon,
+    Ice,
+    Galaxy,
+    Velocity
 }
 
 public enum KeyStyle
@@ -25,25 +29,44 @@ public enum KeyStyle
 public sealed class VisualizerControl : FrameworkElement
 {
     private const double WhiteKeyHeight = 46;
-    private const double FallSpeedPxPerMs = 0.22; // Speed for downward tutorial notes
+    private const double NoteVerticalGap = 6.0;
+    private const double NoteHorizontalInset = 1.2;
+    private const double NoteScrollSpeed = 2.4;
+    private const double PlaybackPixelsPerMs = 0.22;
+    private const double PlaybackLeadInMs = 1800.0;
+    private const int MaxParticles = 500;
 
-    private int _minMidiNote = 21; // A0 (88-key default)
-    private int _maxMidiNote = 108; // C8
+    private int _minMidiNote = 21;
+    private int _maxMidiNote = 108;
     private int _whiteKeyCount = 52;
 
-    private readonly List<NoteBlock> _activeNotes = new();
-    private readonly List<Particle> _globalParticles = new();
+    private readonly List<NoteBlock> _activeNotes = new(64);
+    private readonly List<Particle> _particles = new(MaxParticles);
+    private readonly List<PlaybackNote> _playbackNotes = new();
     private readonly Dictionary<int, NoteBlock> _mouseHeldNotes = new();
-    private readonly HashSet<int> _playbackHeldNotes = new();
+    private readonly Dictionary<(uint rgb, int alphaBucket), SolidColorBrush> _brushCache = new(256);
+    private readonly Dictionary<(uint rgb, int alphaBucket), Pen> _penCache = new(128);
     private readonly Random _rng = new();
 
-    private List<PlaybackNote> _playbackNotes = new();
-    private double _playbackTimeMs;
-    private bool _isPlaybackMode;
-    private bool _isPlayingBack;
-
     private double _hue;
+    private double _playbackTimeMs;
     private DateTime _lastFrame = DateTime.UtcNow;
+
+    public bool IsPlayingBack { get; private set; }
+    public event EventHandler? DoubleClickRequested;
+
+    // Pre-frozen static brushes & pens for zero-allocation rendering
+    private static readonly SolidColorBrush BgBrush = CreateFrozenBrush(Color.FromRgb(0x12, 0x12, 0x19));
+    private static readonly LinearGradientBrush WhiteKeyBrush = CreateFrozenGradient(
+        Color.FromRgb(0xFF, 0xFF, 0xFF), Color.FromRgb(0xDD, 0xDD, 0xE6));
+    private static readonly LinearGradientBrush WhiteKeyHeldBrush = CreateFrozenGradient(
+        Color.FromRgb(0xB4, 0xAE, 0xFF), Color.FromRgb(0x7C, 0x73, 0xFF));
+    private static readonly LinearGradientBrush BlackKeyBrush = CreateFrozenGradient(
+        Color.FromRgb(0x30, 0x30, 0x3C), Color.FromRgb(0x0B, 0x0B, 0x10));
+    private static readonly SolidColorBrush BlackKeyHeldBrush = CreateFrozenBrush(Color.FromRgb(0x6C, 0x63, 0xFF));
+    private static readonly Pen KeyBorderPen = CreateFrozenPen(Color.FromRgb(0x45, 0x45, 0x55), 1.0);
+    private static readonly Pen NoteBorderPen = CreateFrozenPen(Color.FromArgb(90, 255, 255, 255), 0.8);
+    private static readonly SolidColorBrush WhiteCoreBrush = CreateFrozenBrush(Color.FromArgb(170, 255, 255, 255));
 
     public VisualStyle VisualStyle { get; set; } = VisualStyle.Rainbow;
     public Color SolidColor { get; set; } = Colors.Red;
@@ -52,7 +75,6 @@ public sealed class VisualizerControl : FrameworkElement
     public bool ShowKeys { get; set; } = true;
     public bool IsTransparent { get; set; }
     public SoundEngine? SoundEngine { get; set; }
-    public bool IsPlayingBack => _isPlayingBack;
 
     public VisualizerControl()
     {
@@ -65,63 +87,84 @@ public sealed class VisualizerControl : FrameworkElement
         Unloaded += (_, _) => CompositionTarget.Rendering -= OnRendering;
     }
 
+    public int KeyCount { get; private set; } = 88;
+
     public void SetKeyRange(int keyCount)
     {
+        KeyCount = keyCount;
         (_minMidiNote, _maxMidiNote) = keyCount switch
         {
-            76 => (28, 103), // E1 to G7
-            61 => (36, 96),  // C2 to C7
-            49 => (36, 84),  // C2 to C6
-            25 => (48, 72),  // C3 to C5
-            _ => (21, 108)   // A0 to C8 (88 keys)
+            76 => (28, 103),
+            61 => (36, 96),
+            49 => (36, 84),
+            25 => (48, 72),
+            _ => (21, 108)
         };
 
-        int whites = 0;
+        int white = 0;
         for (int n = _minMidiNote; n <= _maxMidiNote; n++)
         {
-            if (!IsBlackKey(n)) whites++;
+            if (!IsBlackKey(n)) white++;
         }
-        _whiteKeyCount = Math.Max(1, whites);
+        _whiteKeyCount = white;
         InvalidateVisual();
     }
 
     public void LoadPlaybackNotes(List<PlaybackNote> notes)
     {
         StopPlayback();
-        _playbackNotes = notes;
-        _playbackTimeMs = -2000; // 2-second lead-in before the first notes hit the keys
-        _isPlaybackMode = true;
-        _isPlayingBack = true;
+        _playbackNotes.Clear();
+        _playbackNotes.AddRange(notes);
+        _playbackTimeMs = -PlaybackLeadInMs;
+        IsPlayingBack = _playbackNotes.Count > 0;
     }
 
-    public void PausePlayback()
-    {
-        _isPlayingBack = false;
-        _playbackHeldNotes.Clear();
-        SoundEngine?.AllNotesOff();
-    }
+    public void PausePlayback() => IsPlayingBack = false;
 
     public void ResumePlayback()
     {
-        if (_isPlaybackMode)
-            _isPlayingBack = true;
+        if (_playbackNotes.Count > 0)
+            IsPlayingBack = true;
     }
 
     public void StopPlayback()
     {
-        _isPlaybackMode = false;
-        _isPlayingBack = false;
+        IsPlayingBack = false;
+        foreach (var note in _playbackNotes)
+        {
+            if (note.AudioTriggered && !note.AudioStopped)
+                SoundEngine?.NoteOff(note.NoteNumber);
+            note.AudioTriggered = false;
+            note.AudioStopped = false;
+            note.SpawnedHitParticles = false;
+        }
         _playbackNotes.Clear();
-        _playbackHeldNotes.Clear();
-        _globalParticles.Clear();
-        SoundEngine?.AllNotesOff();
-        InvalidateVisual();
+        _playbackTimeMs = 0;
     }
 
     public void NoteOn(int midiNote, int velocity, bool playAudio = true)
     {
         if (midiNote < _minMidiNote || midiNote > _maxMidiNote) return;
-        _activeNotes.Add(new NoteBlock(midiNote, velocity, VisualStyle, SolidColor, _hue, ActualHeight, this, _rng));
+
+        double keyboardTop = Math.Max(0, ActualHeight - WhiteKeyHeight);
+
+        // Enforce a clean vertical gap between consecutive notes on the same key
+        foreach (var existing in _activeNotes)
+        {
+            if (existing.Note == midiNote && !existing.Held)
+            {
+                double bottom = existing.Y + existing.Height;
+                if (bottom > keyboardTop - NoteVerticalGap)
+                {
+                    existing.Y = keyboardTop - NoteVerticalGap - existing.Height;
+                }
+            }
+        }
+
+        var block = new NoteBlock(midiNote, velocity, VisualStyle, SolidColor, _hue, keyboardTop, this);
+        _activeNotes.Add(block);
+        SpawnInitialParticles(block);
+
         if (playAudio) SoundEngine?.NoteOn(midiNote, velocity);
     }
 
@@ -135,121 +178,82 @@ public sealed class VisualizerControl : FrameworkElement
         if (playAudio) SoundEngine?.NoteOff(midiNote);
     }
 
-    private void OnRendering(object? sender, EventArgs e)
+    internal void StepOfflineFrame(double elapsedMs, double width, double height)
     {
-        var now = DateTime.UtcNow;
-        double elapsedSeconds = Math.Clamp((now - _lastFrame).TotalSeconds, 0.001, 0.05);
-        double dt = elapsedSeconds * 60.0;
-        _lastFrame = now;
-
-        if (VisualStyle is VisualStyle.Rgb or VisualStyle.RgbParticles)
+        double dt = elapsedMs * 0.06;
+        if (VisualStyle is VisualStyle.Rgb or VisualStyle.RgbParticles or VisualStyle.Neon)
         {
             _hue = (_hue + RgbSpeed * dt) % 360.0;
         }
 
-        // Update live rising note bars
-        for (int i = _activeNotes.Count - 1; i >= 0; i--)
+        if (IsPlayingBack)
         {
-            var block = _activeNotes[i];
-            block.Update(dt, _rng, this);
-            if (block.Y + block.Height < 0 || block.Age > 240)
+            _playbackTimeMs += elapsedMs;
+            double keyboardTop = Math.Max(0, height - WhiteKeyHeight);
+
+            foreach (var pn in _playbackNotes)
             {
-                _activeNotes.RemoveAt(i);
-            }
-        }
+                if (pn.NoteNumber < _minMidiNote || pn.NoteNumber > _maxMidiNote) continue;
 
-        // Update downward-falling MIDI tutorial playback
-        if (_isPlaybackMode && _isPlayingBack)
-        {
-            _playbackTimeMs += elapsedSeconds * 1000.0;
-            UpdatePlaybackState(dt);
-        }
-
-        for (int i = _globalParticles.Count - 1; i >= 0; i--)
-        {
-            _globalParticles[i].Update(dt);
-            if (_globalParticles[i].Life <= 0) _globalParticles.RemoveAt(i);
-        }
-
-        InvalidateVisual();
-    }
-
-    private void UpdatePlaybackState(double dt)
-    {
-        double keyboardTop = ActualHeight - WhiteKeyHeight;
-        double w = ActualWidth;
-
-        foreach (var note in _playbackNotes)
-        {
-            if (note.NoteNumber < _minMidiNote || note.NoteNumber > _maxMidiNote) continue;
-
-            // Trigger Note-On when the falling bar reaches the keyboard
-            if (!note.AudioTriggered && _playbackTimeMs >= note.StartTimeMs)
-            {
-                note.AudioTriggered = true;
-                _playbackHeldNotes.Add(note.NoteNumber);
-                SoundEngine?.NoteOn(note.NoteNumber, note.Velocity);
-
-                if (!note.SpawnedHitParticles && VisualStyle is VisualStyle.SolidParticles or VisualStyle.RgbParticles or VisualStyle.Fire or VisualStyle.Lightning)
+                if (!pn.AudioTriggered && _playbackTimeMs >= pn.StartTimeMs)
                 {
-                    note.SpawnedHitParticles = true;
-                    double x = GetNoteXPosition(note.NoteNumber, w) + GetNoteWidth(note.NoteNumber, w) / 2.0;
-                    string pType = VisualStyle == VisualStyle.Fire ? "fire" : VisualStyle == VisualStyle.Lightning ? "lightning" : "burst";
-                    Color pCol = GetStyleColor(note.NoteNumber, VisualStyle, SolidColor, _hue, _minMidiNote, _rng);
-                    for (int i = 0; i < 8; i++)
-                        _globalParticles.Add(new Particle(x, keyboardTop, pCol, pType, _rng));
+                    pn.AudioTriggered = true;
+                    if (!pn.SpawnedHitParticles)
+                    {
+                        pn.SpawnedHitParticles = true;
+                        var tempBlock = new NoteBlock(pn.NoteNumber, pn.Velocity, VisualStyle, SolidColor, _hue, keyboardTop, this, width);
+                        SpawnInitialParticles(tempBlock);
+                    }
+                }
+                else if (pn.AudioTriggered && !pn.AudioStopped && _playbackTimeMs >= pn.EndTimeMs)
+                {
+                    pn.AudioStopped = true;
                 }
             }
+        }
 
-            // Continuous fire/lightning particles while held during playback
-            if (note.AudioTriggered && !note.AudioStopped && VisualStyle is VisualStyle.Fire or VisualStyle.Lightning)
+        for (int i = _particles.Count - 1; i >= 0; i--)
+        {
+            var p = _particles[i];
+            p.Update(dt, _rng);
+            if (p.Life <= 0)
             {
-                double x = GetNoteXPosition(note.NoteNumber, w) + GetNoteWidth(note.NoteNumber, w) / 2.0;
-                if (VisualStyle == VisualStyle.Fire)
-                    _globalParticles.Add(new Particle(x, keyboardTop, HslToColor(_rng.NextDouble() * 30, 1, 0.5), "fire", _rng));
-                else
-                    _globalParticles.Add(new Particle(x, keyboardTop, Colors.Cyan, "lightning", _rng));
-            }
-
-            // Trigger Note-Off when the tail of the falling bar passes the keyboard
-            if (!note.AudioStopped && _playbackTimeMs >= note.EndTimeMs)
-            {
-                note.AudioStopped = true;
-                _playbackHeldNotes.Remove(note.NoteNumber);
-                SoundEngine?.NoteOff(note.NoteNumber);
+                int last = _particles.Count - 1;
+                _particles[i] = _particles[last];
+                _particles.RemoveAt(last);
             }
         }
     }
-    protected override void OnRender(DrawingContext dc)
+
+    internal void RenderOffline(DrawingContext dc, double w, double h)
     {
-        double w = ActualWidth;
-        double h = ActualHeight;
-        if (w <= 0 || h <= 0) return;
+        dc.DrawRectangle(BgBrush, null, new Rect(0, 0, w, h));
 
-        if (!IsTransparent)
+        if (_playbackNotes.Count > 0)
         {
-            dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x14, 0x14, 0x1B)), null, new Rect(0, 0, w, h));
-        }
-        else
-        {
-            dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h));
+            double keyboardTop = Math.Max(0, h - WhiteKeyHeight);
+            foreach (var pn in _playbackNotes)
+            {
+                if (pn.NoteNumber < _minMidiNote || pn.NoteNumber > _maxMidiNote) continue;
+                double bottomY = keyboardTop - (pn.StartTimeMs - _playbackTimeMs) * PlaybackPixelsPerMs;
+                double topY = keyboardTop - (pn.EndTimeMs - _playbackTimeMs) * PlaybackPixelsPerMs;
+                if (bottomY < -20 || topY > keyboardTop + 20) continue;
+
+                double clampedBottom = Math.Min(bottomY, keyboardTop);
+                double noteH = Math.Max(4.0, (clampedBottom - topY) - 3.0);
+                if (topY >= clampedBottom) continue;
+
+                double x = GetNoteXPosition(pn.NoteNumber, w);
+                double nw = GetNoteWidth(pn.NoteNumber, w);
+                var rect = new Rect(x + NoteHorizontalInset, topY, Math.Max(2.0, nw - NoteHorizontalInset * 2.0), noteH);
+                var temp = new NoteBlock(pn.NoteNumber, pn.Velocity, VisualStyle, SolidColor, _hue, keyboardTop, this, w);
+                dc.DrawRoundedRectangle(GetBlockBrush(temp), NoteBorderPen, rect, 3.5, 3.5);
+            }
         }
 
-        // Draw live rising note bars
-        foreach (var block in _activeNotes)
+        foreach (var p in _particles)
         {
-            block.Draw(dc, _hue, SolidColor, _minMidiNote, _rng);
-        }
-
-        // Draw downward-falling tutorial notes
-        if (_isPlaybackMode)
-        {
-            DrawFallingPlaybackNotes(dc, w, h);
-        }
-
-        foreach (var p in _globalParticles)
-        {
-            p.Draw(dc, _rng);
+            DrawParticle(dc, p);
         }
 
         if (ShowKeys)
@@ -258,39 +262,384 @@ public sealed class VisualizerControl : FrameworkElement
         }
     }
 
-    private void DrawFallingPlaybackNotes(DrawingContext dc, double width, double height)
+    private void OnRendering(object? sender, EventArgs e)
     {
-        double keyboardTop = ShowKeys ? height - WhiteKeyHeight : height;
-        double lookAheadMs = (keyboardTop / FallSpeedPxPerMs) + 300;
+        var now = DateTime.UtcNow;
+        double elapsedMs = Math.Clamp((now - _lastFrame).TotalMilliseconds, 4.0, 50.0);
+        double dt = elapsedMs * 0.06; // 60fps normalized
+        _lastFrame = now;
 
-        foreach (var note in _playbackNotes)
+        if (VisualStyle is VisualStyle.Rgb or VisualStyle.RgbParticles or VisualStyle.Neon)
         {
-            if (note.NoteNumber < _minMidiNote || note.NoteNumber > _maxMidiNote) continue;
-            if (note.EndTimeMs < _playbackTimeMs) continue;
-            if (note.StartTimeMs > _playbackTimeMs + lookAheadMs) break; // Sorted list optimization
+            _hue = (_hue + RgbSpeed * dt) % 360.0;
+        }
 
-            double timeUntilHit = note.StartTimeMs - _playbackTimeMs;
-            double durationMs = note.EndTimeMs - note.StartTimeMs;
+        if (IsPlayingBack)
+        {
+            _playbackTimeMs += elapsedMs;
+            double keyboardTop = Math.Max(0, ActualHeight - WhiteKeyHeight);
+            double w = ActualWidth;
 
-            double bottomY = keyboardTop - (timeUntilHit * FallSpeedPxPerMs);
-            double barHeight = Math.Max(6, durationMs * FallSpeedPxPerMs);
-            double topY = bottomY - barHeight;
-
-            // Clamp bottom to keyboard top so the bar "drains" into the pressed key
-            if (bottomY > keyboardTop)
+            foreach (var pn in _playbackNotes)
             {
-                barHeight = Math.Max(0, keyboardTop - topY);
-                bottomY = keyboardTop;
+                if (pn.NoteNumber < _minMidiNote || pn.NoteNumber > _maxMidiNote) continue;
+
+                if (!pn.AudioTriggered && _playbackTimeMs >= pn.StartTimeMs)
+                {
+                    pn.AudioTriggered = true;
+                    SoundEngine?.NoteOn(pn.NoteNumber, pn.Velocity);
+
+                    if (!pn.SpawnedHitParticles)
+                    {
+                        pn.SpawnedHitParticles = true;
+                        var tempBlock = new NoteBlock(pn.NoteNumber, pn.Velocity, VisualStyle, SolidColor, _hue, keyboardTop, this);
+                        SpawnInitialParticles(tempBlock);
+                    }
+                }
+                else if (pn.AudioTriggered && !pn.AudioStopped && _playbackTimeMs >= pn.EndTimeMs)
+                {
+                    pn.AudioStopped = true;
+                    SoundEngine?.NoteOff(pn.NoteNumber);
+                }
+            }
+        }
+
+        double width = ActualWidth;
+        for (int i = _activeNotes.Count - 1; i >= 0; i--)
+        {
+            var block = _activeNotes[i];
+            block.Update(dt, width, this);
+
+            if (block.Held)
+            {
+                SpawnContinuousParticles(block, dt);
             }
 
-            if (barHeight <= 0 || bottomY < 0) continue;
-
-            double x = GetNoteXPosition(note.NoteNumber, width);
-            double noteW = GetNoteWidth(note.NoteNumber, width);
-            Brush fill = GetStyleBrush(note.NoteNumber, VisualStyle, SolidColor, _hue, _minMidiNote, _rng);
-
-            dc.DrawRoundedRectangle(fill, null, new Rect(x, topY, noteW, barHeight), 2, 2);
+            if (block.Y + block.Height < -20 || block.Age > 300)
+            {
+                _activeNotes.RemoveAt(i);
+            }
         }
+
+        for (int i = _particles.Count - 1; i >= 0; i--)
+        {
+            var p = _particles[i];
+            p.Update(dt, _rng);
+            if (p.Life <= 0)
+            {
+                // Swap-remove for O(1) removal
+                int last = _particles.Count - 1;
+                _particles[i] = _particles[last];
+                _particles.RemoveAt(last);
+            }
+        }
+
+        InvalidateVisual();
+    }
+
+    protected override void OnRender(DrawingContext dc)
+    {
+        double w = ActualWidth;
+        double h = ActualHeight;
+        if (w <= 0 || h <= 0) return;
+
+        dc.DrawRectangle(IsTransparent ? Brushes.Transparent : BgBrush, null, new Rect(0, 0, w, h));
+
+        if (_playbackNotes.Count > 0)
+        {
+            double keyboardTop = Math.Max(0, h - WhiteKeyHeight);
+            foreach (var pn in _playbackNotes)
+            {
+                if (pn.NoteNumber < _minMidiNote || pn.NoteNumber > _maxMidiNote) continue;
+                double bottomY = keyboardTop - (pn.StartTimeMs - _playbackTimeMs) * PlaybackPixelsPerMs;
+                double topY = keyboardTop - (pn.EndTimeMs - _playbackTimeMs) * PlaybackPixelsPerMs;
+                if (bottomY < -20 || topY > keyboardTop + 20) continue;
+
+                double clampedBottom = Math.Min(bottomY, keyboardTop);
+                double noteH = Math.Max(4.0, (clampedBottom - topY) - 3.0);
+                if (topY >= clampedBottom) continue;
+
+                double x = GetNoteXPosition(pn.NoteNumber, w);
+                double nw = GetNoteWidth(pn.NoteNumber, w);
+                var rect = new Rect(x + NoteHorizontalInset, topY, Math.Max(2.0, nw - NoteHorizontalInset * 2.0), noteH);
+                var temp = new NoteBlock(pn.NoteNumber, pn.Velocity, VisualStyle, SolidColor, _hue, keyboardTop, this);
+                dc.DrawRoundedRectangle(GetBlockBrush(temp), NoteBorderPen, rect, 3.5, 3.5);
+            }
+        }
+
+        foreach (var block in _activeNotes)
+        {
+            DrawNoteBlock(dc, block);
+        }
+
+        foreach (var p in _particles)
+        {
+            DrawParticle(dc, p);
+        }
+
+        if (ShowKeys)
+        {
+            DrawPiano(dc, w, h);
+        }
+    }
+
+    private void DrawNoteBlock(DrawingContext dc, NoteBlock block)
+    {
+        double drawX = block.X + NoteHorizontalInset;
+        double drawW = Math.Max(2.0, block.Width - NoteHorizontalInset * 2.0);
+        var rect = new Rect(drawX, block.Y, drawW, block.Height);
+
+        Brush fill = GetBlockBrush(block);
+        dc.DrawRoundedRectangle(fill, NoteBorderPen, rect, 3.5, 3.5);
+
+        // Subtle bright inner core for Lightning and Neon styles
+        if (block.Style is VisualStyle.Lightning or VisualStyle.Neon && drawW > 6 && block.Height > 8)
+        {
+            double coreW = Math.Max(1.5, drawW * 0.28);
+            var coreRect = new Rect(drawX + (drawW - coreW) * 0.5, block.Y + 2, coreW, Math.Max(2, block.Height - 4));
+            dc.DrawRoundedRectangle(WhiteCoreBrush, null, coreRect, 1.5, 1.5);
+        }
+    }
+
+    private Brush GetBlockBrush(NoteBlock block)
+    {
+        switch (block.Style)
+        {
+            case VisualStyle.Rainbow:
+            {
+                double h = (block.Note - _minMidiNote) * 4.2;
+                return GetCachedBrush(HslToColor(h, 0.85, 0.52), 255);
+            }
+            case VisualStyle.Solid:
+            case VisualStyle.SolidParticles:
+            {
+                Color top = Lighten(SolidColor, 0.22);
+                Color bot = Darken(SolidColor, 0.25);
+                return new LinearGradientBrush(top, bot, 90);
+            }
+            case VisualStyle.Rgb:
+            case VisualStyle.RgbParticles:
+            {
+                Color c1 = HslToColor(_hue, 0.95, 0.55);
+                Color c2 = HslToColor(_hue + 40, 0.95, 0.45);
+                return new LinearGradientBrush(c1, c2, 90);
+            }
+            case VisualStyle.Fire:
+            {
+                double flicker = _rng.NextDouble() * 16.0;
+                var grad = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+                grad.GradientStops.Add(new GradientStop(HslToColor(8 + flicker, 1.0, 0.42), 0.0));
+                grad.GradientStops.Add(new GradientStop(HslToColor(28 + flicker, 1.0, 0.52), 0.55));
+                grad.GradientStops.Add(new GradientStop(HslToColor(52 + flicker, 1.0, 0.72), 1.0));
+                return grad;
+            }
+            case VisualStyle.Lightning:
+            {
+                return new LinearGradientBrush(
+                    Color.FromRgb(0x00, 0xB8, 0xFF),
+                    Color.FromRgb(0x80, 0xF5, 0xFF),
+                    90);
+            }
+            case VisualStyle.Neon:
+            {
+                Color c1 = HslToColor((block.Note - _minMidiNote) * 5 + _hue * 0.4, 1.0, 0.58);
+                Color c2 = HslToColor((block.Note - _minMidiNote) * 5 + _hue * 0.4 + 60, 1.0, 0.48);
+                return new LinearGradientBrush(c1, c2, 90);
+            }
+            case VisualStyle.Ice:
+            {
+                return new LinearGradientBrush(
+                    Color.FromRgb(0xD8, 0xF6, 0xFF),
+                    Color.FromRgb(0x28, 0x9E, 0xE6),
+                    90);
+            }
+            case VisualStyle.Galaxy:
+            {
+                var grad = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+                grad.GradientStops.Add(new GradientStop(Color.FromRgb(0x2E, 0x16, 0x6B), 0.0));
+                grad.GradientStops.Add(new GradientStop(Color.FromRgb(0x7A, 0x28, 0xCB), 0.5));
+                grad.GradientStops.Add(new GradientStop(Color.FromRgb(0xE0, 0x4F, 0xB8), 1.0));
+                return grad;
+            }
+            case VisualStyle.Velocity:
+            {
+                double t = Math.Clamp(block.Velocity / 127.0, 0.0, 1.0);
+                // Cool cyan/blue (soft) -> emerald -> gold -> hot crimson (hard)
+                double hue = (1.0 - t) * 200.0;
+                return GetCachedBrush(HslToColor(hue, 0.92, 0.52), 255);
+            }
+            default:
+                return GetCachedBrush(Colors.White, 255);
+        }
+    }
+
+    private void SpawnInitialParticles(NoteBlock block)
+    {
+        int count = block.Style switch
+        {
+            VisualStyle.SolidParticles or VisualStyle.RgbParticles => 14,
+            VisualStyle.Fire or VisualStyle.Lightning or VisualStyle.Neon => 10,
+            VisualStyle.Ice or VisualStyle.Galaxy => 10,
+            VisualStyle.Velocity when block.Velocity >= 85 => 12,
+            _ => 0
+        };
+        if (count == 0) return;
+
+        double cx = block.X + block.Width * 0.5;
+        double cy = block.Y;
+
+        for (int i = 0; i < count; i++)
+        {
+            if (_particles.Count >= MaxParticles) break;
+
+            var (color, kind) = GetParticleAppearance(block);
+            double angle = -Math.PI * _rng.NextDouble(); // upward fan
+            double speed = 1.2 + _rng.NextDouble() * 3.2;
+
+            _particles.Add(new Particle
+            {
+                X = cx + (_rng.NextDouble() - 0.5) * block.Width * 0.7,
+                Y = cy,
+                Vx = Math.Cos(angle) * speed,
+                Vy = Math.Sin(angle) * speed - 0.6,
+                Size = 2.0 + _rng.NextDouble() * 3.2,
+                Life = 1.0,
+                Decay = 0.02 + _rng.NextDouble() * 0.02,
+                Color = color,
+                Kind = kind
+            });
+        }
+    }
+
+    private void SpawnContinuousParticles(NoteBlock block, double dt)
+    {
+        if (_particles.Count >= MaxParticles) return;
+
+        bool shouldSpawn = block.Style is VisualStyle.Fire or VisualStyle.Lightning or VisualStyle.Ice or VisualStyle.Galaxy or VisualStyle.Neon
+            || (block.Style is VisualStyle.SolidParticles or VisualStyle.RgbParticles && _rng.NextDouble() < 0.45 * dt);
+
+        if (!shouldSpawn) return;
+
+        int spawnCount = block.Style is VisualStyle.Fire or VisualStyle.Lightning ? 2 : 1;
+        double cx = block.X + block.Width * 0.5;
+        double cy = block.Y;
+
+        for (int i = 0; i < spawnCount; i++)
+        {
+            if (_particles.Count >= MaxParticles) break;
+            var (color, kind) = GetParticleAppearance(block);
+
+            _particles.Add(new Particle
+            {
+                X = cx + (_rng.NextDouble() - 0.5) * block.Width * 0.8,
+                Y = cy + (_rng.NextDouble() - 0.5) * 4,
+                Vx = (_rng.NextDouble() - 0.5) * 1.8,
+                Vy = kind == ParticleKind.Ice ? -0.4 - _rng.NextDouble() * 1.2 : -1.2 - _rng.NextDouble() * 2.4,
+                Size = 1.8 + _rng.NextDouble() * 2.8,
+                Life = 1.0,
+                Decay = 0.022 + _rng.NextDouble() * 0.018,
+                Color = color,
+                Kind = kind
+            });
+        }
+    }
+
+    private (Color color, ParticleKind kind) GetParticleAppearance(NoteBlock block) => block.Style switch
+    {
+        VisualStyle.SolidParticles => (_rng.NextDouble() < 0.3 ? Colors.White : Lighten(SolidColor, 0.25), ParticleKind.Spark),
+        VisualStyle.RgbParticles => (HslToColor(_hue + _rng.NextDouble() * 45, 1.0, 0.6), ParticleKind.Spark),
+        VisualStyle.Fire => (HslToColor(_rng.NextDouble() * 42, 1.0, 0.55 + _rng.NextDouble() * 0.2), ParticleKind.Ember),
+        VisualStyle.Lightning => (_rng.NextDouble() < 0.35 ? Colors.White : Color.FromRgb(0x38, 0xEE, 0xFF), ParticleKind.Lightning),
+        VisualStyle.Neon => (HslToColor((block.Note - _minMidiNote) * 5 + _hue * 0.4, 1.0, 0.65), ParticleKind.Spark),
+        VisualStyle.Ice => (_rng.NextDouble() < 0.4 ? Colors.White : Color.FromRgb(0x7A, 0xE6, 0xFF), ParticleKind.Ice),
+        VisualStyle.Galaxy => (_rng.NextDouble() < 0.45 ? Colors.White : Color.FromRgb(0xD5, 0x7A, 0xFF), ParticleKind.Star),
+        VisualStyle.Velocity => (HslToColor((1.0 - Math.Clamp(block.Velocity / 127.0, 0, 1)) * 200.0, 0.95, 0.6), ParticleKind.Spark),
+        _ => (Colors.White, ParticleKind.Spark)
+    };
+
+    private void DrawParticle(DrawingContext dc, Particle p)
+    {
+        byte alpha = (byte)Math.Clamp(p.Life * 255, 0, 255);
+        if (alpha < 8) return;
+
+        switch (p.Kind)
+        {
+            case ParticleKind.Lightning:
+            {
+                var pen = GetCachedPen(p.Color, alpha, 1.5);
+                double midX = p.X + (_rng.NextDouble() - 0.5) * 10;
+                double midY = p.Y - 6;
+                double endX = midX + (_rng.NextDouble() - 0.5) * 12;
+                double endY = midY - 7;
+                dc.DrawLine(pen, new Point(p.X, p.Y), new Point(midX, midY));
+                dc.DrawLine(pen, new Point(midX, midY), new Point(endX, endY));
+                break;
+            }
+            case ParticleKind.Star:
+            case ParticleKind.Ice:
+            {
+                var pen = GetCachedPen(p.Color, alpha, 1.2);
+                double r = p.Size * 1.3;
+                dc.DrawLine(pen, new Point(p.X - r, p.Y), new Point(p.X + r, p.Y));
+                dc.DrawLine(pen, new Point(p.X, p.Y - r), new Point(p.X, p.Y + r));
+                if (p.Kind == ParticleKind.Ice)
+                {
+                    double d = r * 0.65;
+                    dc.DrawLine(pen, new Point(p.X - d, p.Y - d), new Point(p.X + d, p.Y + d));
+                    dc.DrawLine(pen, new Point(p.X - d, p.Y + d), new Point(p.X + d, p.Y - d));
+                }
+                break;
+            }
+            case ParticleKind.Ember:
+            {
+                var halo = GetCachedBrush(p.Color, (byte)(alpha / 3));
+                var core = GetCachedBrush(p.Color, alpha);
+                dc.DrawEllipse(halo, null, new Point(p.X, p.Y), p.Size * 1.8, p.Size * 1.8);
+                dc.DrawEllipse(core, null, new Point(p.X, p.Y), p.Size * 0.85, p.Size * 0.85);
+                break;
+            }
+            default:
+            {
+                var halo = GetCachedBrush(p.Color, (byte)(alpha / 4));
+                var core = GetCachedBrush(p.Color, alpha);
+                dc.DrawEllipse(halo, null, new Point(p.X, p.Y), p.Size * 1.6, p.Size * 1.6);
+                dc.DrawEllipse(core, null, new Point(p.X, p.Y), p.Size * 0.8, p.Size * 0.8);
+                break;
+            }
+        }
+    }
+
+    private SolidColorBrush GetCachedBrush(Color color, byte alpha)
+    {
+        int bucket = alpha >> 4; // 16 buckets for cache efficiency
+        uint rgb = (uint)((color.R << 16) | (color.G << 8) | color.B);
+        var key = (rgb, bucket);
+
+        if (!_brushCache.TryGetValue(key, out var brush))
+        {
+            if (_brushCache.Count > 512) _brushCache.Clear();
+            byte quantizedAlpha = (byte)Math.Min(255, bucket * 17);
+            brush = CreateFrozenBrush(Color.FromArgb(quantizedAlpha, color.R, color.G, color.B));
+            _brushCache[key] = brush;
+        }
+        return brush;
+    }
+
+    private Pen GetCachedPen(Color color, byte alpha, double thickness)
+    {
+        int bucket = alpha >> 4;
+        uint rgb = (uint)((color.R << 16) | (color.G << 8) | color.B);
+        var key = (rgb, bucket);
+
+        if (!_penCache.TryGetValue(key, out var pen))
+        {
+            if (_penCache.Count > 256) _penCache.Clear();
+            var brush = GetCachedBrush(color, alpha);
+            pen = new Pen(brush, thickness);
+            pen.Freeze();
+            _penCache[key] = pen;
+        }
+        return pen;
     }
 
     private void DrawPiano(DrawingContext dc, double width, double height)
@@ -301,49 +650,31 @@ public sealed class VisualizerControl : FrameworkElement
         double blackH = WhiteKeyHeight * 0.64;
         double top = height - WhiteKeyHeight;
 
-        var keyBorder = new Pen(new SolidColorBrush(Color.FromRgb(0x45, 0x45, 0x55)), 1);
-
-        // White keys
         for (int note = _minMidiNote; note <= _maxMidiNote; note++)
         {
             if (IsBlackKey(note)) continue;
 
-            bool isHeld = IsNoteHeld(note);
-            Brush fill = isHeld
-                ? new SolidColorBrush(Color.FromRgb(0xB8, 0xB4, 0xFF))
-                : new LinearGradientBrush(
-                    Color.FromRgb(0xFF, 0xFF, 0xFF),
-                    Color.FromRgb(0xE2, 0xE2, 0xEA),
-                    90);
-
+            Brush fill = IsNoteHeld(note) ? WhiteKeyHeldBrush : WhiteKeyBrush;
             if (KeyStyle == KeyStyle.Original)
             {
-                dc.DrawRoundedRectangle(fill, keyBorder, new Rect(whiteX, top, whiteW, WhiteKeyHeight), 0, 0);
+                dc.DrawRectangle(fill, KeyBorderPen, new Rect(whiteX, top, whiteW, WhiteKeyHeight));
             }
             else
             {
-                dc.DrawRectangle(fill, keyBorder, new Rect(whiteX, top, whiteW, WhiteKeyHeight));
+                dc.DrawRectangle(fill, KeyBorderPen, new Rect(whiteX, top, whiteW, WhiteKeyHeight));
                 dc.DrawRectangle(fill, null, new Rect(whiteX + blackW / 2.0, top, whiteW - blackW, blackH));
             }
 
             whiteX += whiteW;
         }
 
-        // Black keys
-        var blackBrush = new LinearGradientBrush(
-            Color.FromRgb(0x2E, 0x2E, 0x38),
-            Color.FromRgb(0x0B, 0x0B, 0x10),
-            90);
-        var blackHeldBrush = new SolidColorBrush(Color.FromRgb(0x6C, 0x63, 0xFF));
-
         for (int note = _minMidiNote; note <= _maxMidiNote; note++)
         {
             if (!IsBlackKey(note)) continue;
 
             double x = GetNoteXPosition(note, width);
-            bool isHeld = IsNoteHeld(note);
             dc.DrawRoundedRectangle(
-                isHeld ? blackHeldBrush : blackBrush,
+                IsNoteHeld(note) ? BlackKeyHeldBrush : BlackKeyBrush,
                 null,
                 new Rect(x, top, blackW, blackH),
                 1.5, 1.5);
@@ -352,11 +683,17 @@ public sealed class VisualizerControl : FrameworkElement
 
     private bool IsNoteHeld(int note)
     {
-        if (_playbackHeldNotes.Contains(note)) return true;
-
         foreach (var b in _activeNotes)
         {
             if (b.Note == note && b.Held) return true;
+        }
+        if (IsPlayingBack)
+        {
+            foreach (var pn in _playbackNotes)
+            {
+                if (pn.NoteNumber == note && pn.StartTimeMs <= _playbackTimeMs && pn.EndTimeMs > _playbackTimeMs)
+                    return true;
+            }
         }
         return false;
     }
@@ -376,11 +713,7 @@ public sealed class VisualizerControl : FrameworkElement
         return 0;
     }
 
-    internal static bool IsBlackKey(int midiNote)
-    {
-        int mod = midiNote % 12;
-        return mod is 1 or 3 or 6 or 8 or 10;
-    }
+    internal static bool IsBlackKey(int midiNote) => (midiNote % 12) is 1 or 3 or 6 or 8 or 10;
 
     internal double GetNoteXPosition(int midiNote, double canvasWidth)
     {
@@ -408,6 +741,11 @@ public sealed class VisualizerControl : FrameworkElement
     {
         base.OnMouseLeftButtonDown(e);
         var pos = e.GetPosition(this);
+        if (e.ClickCount == 2 && (!ShowKeys || pos.Y < ActualHeight - WhiteKeyHeight))
+        {
+            DoubleClickRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         if (ShowKeys && pos.Y >= ActualHeight - WhiteKeyHeight)
         {
             int? note = HitTestPianoKey(pos);
@@ -460,34 +798,36 @@ public sealed class VisualizerControl : FrameworkElement
         return null;
     }
 
-    internal static Brush GetStyleBrush(int note, VisualStyle style, Color solidColor, double hue, int minNote, Random rng)
+    private static SolidColorBrush CreateFrozenBrush(Color c)
     {
-        if (style == VisualStyle.Rainbow)
-            return new SolidColorBrush(HslToColor((note - minNote) * 4.0, 0.8, 0.5));
-        if (style is VisualStyle.Solid or VisualStyle.SolidParticles)
-            return new SolidColorBrush(solidColor);
-        if (style is VisualStyle.Rgb or VisualStyle.RgbParticles)
-            return new SolidColorBrush(HslToColor(hue, 1.0, 0.5));
-        if (style == VisualStyle.Fire)
-        {
-            double flicker = rng.NextDouble() * 20.0;
-            return new LinearGradientBrush(
-                HslToColor(20 + flicker, 1.0, 0.4),
-                HslToColor(55 + flicker, 1.0, 0.6),
-                90);
-        }
-        return new SolidColorBrush(Colors.Cyan);
+        var b = new SolidColorBrush(c);
+        b.Freeze();
+        return b;
     }
 
-    internal static Color GetStyleColor(int note, VisualStyle style, Color solidColor, double hue, int minNote, Random rng) => style switch
+    private static LinearGradientBrush CreateFrozenGradient(Color top, Color bottom)
     {
-        VisualStyle.Rgb or VisualStyle.RgbParticles => HslToColor(hue, 1.0, 0.5),
-        VisualStyle.Solid or VisualStyle.SolidParticles => solidColor,
-        VisualStyle.Rainbow => HslToColor((note - minNote) * 4.0, 0.8, 0.5),
-        VisualStyle.Fire => HslToColor(rng.NextDouble() * 30, 1.0, 0.5),
-        VisualStyle.Lightning => Colors.Cyan,
-        _ => Colors.White
-    };
+        var g = new LinearGradientBrush(top, bottom, 90);
+        g.Freeze();
+        return g;
+    }
+
+    private static Pen CreateFrozenPen(Color c, double thickness)
+    {
+        var p = new Pen(CreateFrozenBrush(c), thickness);
+        p.Freeze();
+        return p;
+    }
+
+    private static Color Lighten(Color c, double amount) => Color.FromRgb(
+        (byte)Math.Clamp(c.R + (255 - c.R) * amount, 0, 255),
+        (byte)Math.Clamp(c.G + (255 - c.G) * amount, 0, 255),
+        (byte)Math.Clamp(c.B + (255 - c.B) * amount, 0, 255));
+
+    private static Color Darken(Color c, double amount) => Color.FromRgb(
+        (byte)Math.Clamp(c.R * (1 - amount), 0, 255),
+        (byte)Math.Clamp(c.G * (1 - amount), 0, 255),
+        (byte)Math.Clamp(c.B * (1 - amount), 0, 255));
 
     internal static Color HslToColor(double h, double s, double l)
     {
@@ -505,138 +845,93 @@ public sealed class VisualizerControl : FrameworkElement
         else { r1 = c; g1 = 0; b1 = x; }
 
         return Color.FromRgb(
-                    (byte)Math.Clamp((r1 + m) * 255, 0, 255),
+            (byte)Math.Clamp((r1 + m) * 255, 0, 255),
             (byte)Math.Clamp((g1 + m) * 255, 0, 255),
             (byte)Math.Clamp((b1 + m) * 255, 0, 255));
     }
 
+    private enum ParticleKind
+    {
+        Spark,
+        Ember,
+        Lightning,
+        Star,
+        Ice
+    }
+
     private sealed class Particle
     {
-        private double _x;
-        private double _y;
-        private readonly double _vx;
-        private readonly double _vy;
-        private double _size;
-        private readonly Color _color;
-        private readonly string _type;
+        public double X;
+        public double Y;
+        public double Vx;
+        public double Vy;
+        public double Size;
+        public double Life;
+        public double Decay;
+        public Color Color;
+        public ParticleKind Kind;
 
-        public double Life { get; private set; } = 1.0;
-
-        public Particle(double x, double y, Color color, string type, Random rng)
+        public void Update(double dt, Random rng)
         {
-            _x = x;
-            _y = y;
-            _vx = (rng.NextDouble() - 0.5) * 2.2;
-            _vy = -rng.NextDouble() * 2.2 - 1.0;
-            _size = rng.NextDouble() * 3.0 + 2.0;
-            _color = color;
-            _type = type;
-        }
+            X += Vx * dt;
+            Y += Vy * dt;
 
-        public void Update(double dt)
-        {
-            _x += _vx * dt;
-            _y += _vy * dt;
-            _size *= Math.Pow(0.96, dt);
-            Life -= 0.03 * dt;
-        }
-
-        public void Draw(DrawingContext dc, Random rng)
-        {
-            byte alpha = (byte)Math.Clamp(Life * 255, 0, 255);
-            var col = Color.FromArgb(alpha, _color.R, _color.G, _color.B);
-
-            if (_type == "lightning")
+            if (Kind == ParticleKind.Ember)
             {
-                var pen = new Pen(new SolidColorBrush(col), 1.5);
-                dc.DrawLine(pen, new Point(_x, _y), new Point(_x + (rng.NextDouble() - 0.5) * 12, _y - 10));
+                Vx += (rng.NextDouble() - 0.5) * 0.25 * dt;
+                Vy -= 0.04 * dt; // buoyancy
             }
-            else
+            else if (Kind == ParticleKind.Spark)
             {
-                dc.DrawEllipse(new SolidColorBrush(col), null, new Point(_x, _y), _size, _size);
+                Vx *= Math.Pow(0.95, dt);
+                Vy += 0.04 * dt; // subtle gravity
             }
+
+            Size *= Math.Pow(0.975, dt);
+            Life -= Decay * dt;
         }
     }
 
     private sealed class NoteBlock
     {
         public int Note { get; }
+        public int Velocity { get; }
+        public VisualStyle Style { get; }
         public double X { get; private set; }
-        public double Y { get; private set; }
+        public double Y { get; set; }
         public double Width { get; private set; }
         public double Height { get; private set; }
         public bool Held { get; set; } = true;
         public double Age { get; private set; }
 
-        private readonly VisualStyle _style;
-        private readonly List<Particle> _particles = new();
-
-        public NoteBlock(int note, int velocity, VisualStyle style, Color solidColor, double hue, double canvasHeight, VisualizerControl owner, Random rng)
+        public NoteBlock(int note, int velocity, VisualStyle style, Color solidColor, double hue, double keyboardTop, VisualizerControl owner, double? overrideWidth = null)
         {
             Note = note;
-            _style = style;
-            double w = owner.ActualWidth;
+            Velocity = velocity;
+            Style = style;
+            double w = overrideWidth ?? owner.ActualWidth;
             X = owner.GetNoteXPosition(note, w);
             Width = owner.GetNoteWidth(note, w);
-            Height = 20;
-            Y = canvasHeight - WhiteKeyHeight;
-
-            if (style is VisualStyle.SolidParticles or VisualStyle.RgbParticles or VisualStyle.Fire or VisualStyle.Lightning)
-            {
-                string type = style == VisualStyle.Fire ? "fire" : style == VisualStyle.Lightning ? "lightning" : "burst";
-                Color pColor = GetStyleColor(note, style, solidColor, hue, owner._minMidiNote, rng);
-                for (int i = 0; i < 10; i++)
-                {
-                    _particles.Add(new Particle(X + Width / 2.0, Y, pColor, type, rng));
-                }
-            }
+            Height = 4;
+            Y = keyboardTop - Height;
         }
 
-        public void Update(double dt, Random rng, VisualizerControl owner)
+        public void Update(double dt, double canvasWidth, VisualizerControl owner)
         {
-            double w = owner.ActualWidth;
-            X = owner.GetNoteXPosition(Note, w);
-            Width = owner.GetNoteWidth(Note, w);
+            X = owner.GetNoteXPosition(Note, canvasWidth);
+            Width = owner.GetNoteWidth(Note, canvasWidth);
 
+            double delta = NoteScrollSpeed * dt;
             if (Held)
             {
-                Height += 2.2 * dt;
-                Y -= 2.2 * dt;
-
-                if (_style == VisualStyle.Fire)
-                {
-                    for (int i = 0; i < 2; i++)
-                        _particles.Add(new Particle(X + Width / 2.0, Y, HslToColor(rng.NextDouble() * 30, 1, 0.5), "fire", rng));
-                }
-                else if (_style == VisualStyle.Lightning)
-                {
-                    for (int i = 0; i < 2; i++)
-                        _particles.Add(new Particle(X + Width / 2.0, Y, Colors.Cyan, "lightning", rng));
-                }
+                Height += delta;
+                Y -= delta;
             }
             else
             {
-                Y -= 2.2 * dt;
+                Y -= delta;
                 Age += dt;
-            }
-
-            for (int i = _particles.Count - 1; i >= 0; i--)
-            {
-                _particles[i].Update(dt);
-                if (_particles[i].Life <= 0) _particles.RemoveAt(i);
-            }
-        }
-
-        public void Draw(DrawingContext dc, double hue, Color solidColor, int minNote, Random rng)
-        {
-            Brush fill = GetStyleBrush(Note, _style, solidColor, hue, minNote, rng);
-            dc.DrawRoundedRectangle(fill, null, new Rect(X, Y, Width, Height), 2, 2);
-
-            foreach (var p in _particles)
-            {
-                p.Draw(dc, rng);
             }
         }
     }
 }
-

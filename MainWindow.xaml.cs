@@ -20,6 +20,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         _soundEngine = new SoundEngine();
         Visualizer.SoundEngine = _soundEngine;
+        Visualizer.DoubleClickRequested += (_, _) => SetBorderless(!_isBorderless);
         SoundFontLabel.Text = _soundEngine.ActiveSoundFontName;
         LoadMidiDevices();
         Closed += (_, _) =>
@@ -107,6 +108,10 @@ public partial class MainWindow : Window
             _soundEngine.NoteOff(noteOff.NoteNumber);
             Dispatcher.BeginInvoke(() => Visualizer.NoteOff(noteOff.NoteNumber, playAudio: false));
         }
+        else if (e.MidiEvent is ControlChangeEvent cc)
+        {
+            _soundEngine.ControlChange((int)cc.Controller, cc.ControllerValue);
+        }
     }
 
     private void UpdateMidiStatus(bool connected, string text)
@@ -157,7 +162,7 @@ public partial class MainWindow : Window
             ColorPanel.Visibility = style is VisualStyle.Solid or VisualStyle.SolidParticles
                 ? Visibility.Visible
                 : Visibility.Collapsed;
-            RgbSpeedPanel.Visibility = style is VisualStyle.Rgb or VisualStyle.RgbParticles
+            RgbSpeedPanel.Visibility = style is VisualStyle.Rgb or VisualStyle.RgbParticles or VisualStyle.Neon
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         }
@@ -253,11 +258,18 @@ public partial class MainWindow : Window
 
             if (saveDialog.ShowDialog() == true)
             {
-                _sessionManager.StopAndSaveRecording(saveDialog.FileName);
+                try
+                {
+                    _sessionManager.StopAndSaveRecording(saveDialog.FileName);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show($"Could not save MIDI recording:\n{ex.Message}", "MIDI Save Error", MessageBoxButton.OK, MessageBoxImage.Error);
+                }
             }
             else
             {
-                _sessionManager.StopAndSaveRecording(Path.Combine(Path.GetTempPath(), "discarded.mid"));
+                _sessionManager.CancelRecording();
             }
         }
     }
@@ -309,6 +321,68 @@ public partial class MainWindow : Window
         StopPlaybackButton.IsEnabled = false;
     }
 
+    private async void ExportMp4Button_Click(object sender, RoutedEventArgs e)
+    {
+        string? ffmpegPath = VideoExporter.FindFfmpeg();
+        if (ffmpegPath is null)
+        {
+            MessageBox.Show(
+                "FFmpeg (ffmpeg.exe) was not found on your PATH or next to MidiVisualizer.exe.\n\n" +
+                "To enable 1080p MP4 export, install FFmpeg by running:\n" +
+                "winget install Gyan.FFmpeg\n\n" +
+                "Or download ffmpeg.exe and place it in the same folder as MidiVisualizer.exe.",
+                "FFmpeg Not Found",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
+        var openDialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Select MIDI File to Render (1080p 60fps MP4)",
+            Filter = "MIDI Files (*.mid;*.midi)|*.mid;*.midi|All Files (*.*)|*.*"
+        };
+        if (openDialog.ShowDialog() != true) return;
+
+        var saveDialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Save Rendered MP4 Video",
+            Filter = "MP4 Video (*.mp4)|*.mp4",
+            FileName = Path.GetFileNameWithoutExtension(openDialog.FileName) + "_1080p.mp4"
+        };
+        if (saveDialog.ShowDialog() != true) return;
+
+        ExportMp4Button.IsEnabled = false;
+        var progress = new Progress<int>(pct => ExportMp4Button.Content = $"Rendering {pct}%...");
+
+        try
+        {
+            await VideoExporter.ExportMp4Async(
+                ffmpegPath,
+                openDialog.FileName,
+                saveDialog.FileName,
+                _soundEngine,
+                Visualizer.VisualStyle,
+                Visualizer.SolidColor,
+                Visualizer.RgbSpeed,
+                Visualizer.KeyStyle,
+                Visualizer.ShowKeys,
+                Visualizer.KeyCount,
+                progress);
+
+            MessageBox.Show($"1080p MP4 exported successfully!\n{saveDialog.FileName}", "Export Complete", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Export failed:\n{ex.Message}", "Export Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            ExportMp4Button.Content = "Export MP4...";
+            ExportMp4Button.IsEnabled = true;
+        }
+    }
+
     // --- Borderless OBS Overlay Toggle & Window Chrome ---
 
     private void ToggleBorderless_Click(object sender, RoutedEventArgs e) => SetBorderless(!_isBorderless);
@@ -324,15 +398,6 @@ public partial class MainWindow : Window
         {
             SetBorderless(false);
             e.Handled = true;
-        }
-    }
-
-    private void Visualizer_MouseDoubleClick(object sender, MouseButtonEventArgs e)
-    {
-        // Double-click the visualizer area (above the piano keys) to toggle borderless mode
-        if (e.GetPosition(Visualizer).Y < Visualizer.ActualHeight - 50)
-        {
-            SetBorderless(!_isBorderless);
         }
     }
 

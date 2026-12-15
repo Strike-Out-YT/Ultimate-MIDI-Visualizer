@@ -1,7 +1,7 @@
 using System.IO;
+using System.Reflection;
 using MeltySynth;
 using NAudio.CoreAudioApi;
-using NAudio.Midi;
 using NAudio.Wave;
 
 namespace MidiVisualizer;
@@ -9,51 +9,67 @@ namespace MidiVisualizer;
 public sealed class SoundEngine : IDisposable
 {
     private const int SampleRate = 44100;
+    private const string DefaultResourceSuffix = "Stein Grand Piano.SF2";
 
     private readonly object _lock = new();
     private Synthesizer? _synthesizer;
     private WasapiOut? _waveOut;
-    private MidiOut? _fallbackMidiOut;
+    private string? _customSf2Path;
 
     public bool IsEnabled { get; set; } = true;
-    public string ActiveSoundFontName { get; private set; } = "Windows GS Synth (Default)";
+    public string ActiveSoundFontName { get; private set; } = "Stein Grand Piano (Default)";
 
     public SoundEngine()
     {
-        string defaultSf2 = Path.Combine(AppContext.BaseDirectory, "default.sf2");
-        if (File.Exists(defaultSf2))
-        {
-            LoadSoundFont(defaultSf2);
-        }
-        else
-        {
-            InitFallbackMidiOut();
-        }
+        LoadDefaultSoundFont();
     }
 
-    private void InitFallbackMidiOut()
+    public void LoadDefaultSoundFont()
     {
-        try
+        var assembly = Assembly.GetExecutingAssembly();
+        string? resourceName = assembly.GetManifestResourceNames()
+            .FirstOrDefault(n => n.EndsWith(DefaultResourceSuffix, StringComparison.OrdinalIgnoreCase));
+
+        if (resourceName is null)
         {
-            if (MidiOut.NumberOfDevices > 0)
-            {
-                _fallbackMidiOut = new MidiOut(0);
-                ActiveSoundFontName = "Windows GS Synth (Default)";
-            }
-            else
-            {
-                ActiveSoundFontName = "No Audio Synth";
-            }
+            ActiveSoundFontName = "Default SF2 not found";
+            return;
         }
-        catch
+
+        using Stream? stream = assembly.GetManifestResourceStream(resourceName);
+        if (stream is null)
         {
-            ActiveSoundFontName = "No Audio Synth";
+            ActiveSoundFontName = "Default SF2 not found";
+            return;
         }
+
+        var soundFont = new SoundFont(stream);
+        ActivateSynthesizer(new Synthesizer(soundFont, SampleRate), "Stein Grand Piano (Default)");
     }
 
     public void LoadSoundFont(string sf2Path)
     {
+        _customSf2Path = sf2Path;
         var synth = new Synthesizer(sf2Path, SampleRate);
+        ActivateSynthesizer(synth, Path.GetFileName(sf2Path));
+    }
+
+    public Synthesizer? CreateOfflineSynthesizer()
+    {
+        if (!string.IsNullOrEmpty(_customSf2Path) && File.Exists(_customSf2Path))
+            return new Synthesizer(_customSf2Path, SampleRate);
+
+        var assembly = Assembly.GetExecutingAssembly();
+        string? resourceName = assembly.GetManifestResourceNames()
+            .FirstOrDefault(n => n.EndsWith(DefaultResourceSuffix, StringComparison.OrdinalIgnoreCase));
+        if (resourceName is null) return null;
+
+        using Stream? stream = assembly.GetManifestResourceStream(resourceName);
+        return stream is null ? null : new Synthesizer(new SoundFont(stream), SampleRate);
+    }
+
+    private void ActivateSynthesizer(Synthesizer synth, string displayName)
+    {
         var provider = new SynthSampleProvider(synth, _lock);
         var waveOut = new WasapiOut(AudioClientShareMode.Shared, true, 10);
         waveOut.Init(provider);
@@ -63,12 +79,10 @@ public sealed class SoundEngine : IDisposable
         {
             _waveOut?.Stop();
             _waveOut?.Dispose();
-            _fallbackMidiOut?.Dispose();
-            _fallbackMidiOut = null;
 
             _synthesizer = synth;
             _waveOut = waveOut;
-            ActiveSoundFontName = Path.GetFileName(sf2Path);
+            ActiveSoundFontName = displayName;
         }
     }
 
@@ -78,14 +92,7 @@ public sealed class SoundEngine : IDisposable
 
         lock (_lock)
         {
-            if (_synthesizer is not null)
-            {
-                _synthesizer.NoteOn(0, note, velocity);
-            }
-            else
-            {
-                _fallbackMidiOut?.Send(MidiMessage.StartNote(note, velocity, 1).RawData);
-            }
+            _synthesizer?.NoteOn(0, note, velocity);
         }
     }
 
@@ -95,29 +102,17 @@ public sealed class SoundEngine : IDisposable
 
         lock (_lock)
         {
-            if (_synthesizer is not null)
-            {
-                _synthesizer.NoteOff(0, note);
-            }
-            else
-            {
-                _fallbackMidiOut?.Send(MidiMessage.StopNote(note, 0, 1).RawData);
-            }
+            _synthesizer?.NoteOff(0, note);
         }
     }
-    
-    public void AllNotesOff()
+
+    public void ControlChange(int controller, int value)
     {
+        if (!IsEnabled) return;
+
         lock (_lock)
         {
-            _synthesizer?.NoteOffAll(false);
-            if (_fallbackMidiOut is not null)
-            {
-                for (int note = 0; note < 128; note++)
-                {
-                    _fallbackMidiOut.Send(MidiMessage.StopNote(note, 0, 1).RawData);
-                }
-            }
+            _synthesizer?.ProcessMidiMessage(0, 0xB0, controller, value);
         }
     }
 
@@ -129,8 +124,6 @@ public sealed class SoundEngine : IDisposable
             _waveOut?.Dispose();
             _waveOut = null;
             _synthesizer = null;
-            _fallbackMidiOut?.Dispose();
-            _fallbackMidiOut = null;
         }
     }
 
