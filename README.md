@@ -12,7 +12,7 @@ A lightweight MIDI visualizer available as a **native Windows desktop applicatio
 ## Installation & Usage
 
 ### Option 1: Windows Desktop App (Live MIDI & OBS Overlay)
-1. Go to the **[Latest Release Page]([https://github.com](https://github.com/Strike-Out-YT/HTML-MIDI-Visualizer/releases/tag/Release))** and download the Windows installer from the **Assets** section.
+1. Go to the **[Latest Release Page]([https://github.com](https://github.com/Strike-Out-YT/HTML-MIDI-Visualizer/releases/tag/v1.2.0))** and download the Windows installer from the **Assets** section.
 2. Run the installer and launch **MIDI Visualizer** from your Start Menu. *(Note: An uninstaller is also included in the Start Menu folder if you ever wish to remove it.)*
 3. Connect your MIDI keyboard/piano and select it as your MIDI input device.
 4. *(Optional)* Load a custom **SoundFont (`.sf2`)** file to change the instrument audio.
